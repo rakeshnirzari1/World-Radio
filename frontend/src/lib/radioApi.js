@@ -30,7 +30,7 @@ const RB_SERVERS = [
   "https://nl1.api.radio-browser.info",
 ];
 
-const RB_TIMEOUT_MS = 20000;
+const RB_TIMEOUT_MS = 10000;
 
 // Optional free https relay (Cloudflare Worker). Empty string = not configured.
 export const PROXY_URL = (process.env.REACT_APP_PROXY_URL || "")
@@ -65,7 +65,103 @@ const rbGet = async (path, params) => {
       clearTimeout(timer);
     }
   }
+  // Every mirror is down or refusing (Radio-Browser has returned 503 "no available
+  // server" for hours at a time). The app used to show an empty globe and play
+  // nothing; instead, answer the same query from the catalogue snapshot the build
+  // ships, so the site keeps working — a smaller catalogue, but a working one.
+  const local = await localQuery(path, params).catch(() => null);
+  if (local) {
+    return Array.isArray(local) ? local.filter((row) => !isBlockedStation(row)) : local;
+  }
   throw lastError || new Error("Radio Browser unavailable");
+};
+
+// ---- Offline catalogue -----------------------------------------------------
+//
+// build/catalogue-fallback.json is written by tools/prerender.mjs from the same
+// top-of-the-catalogue fetch it already makes, in the API's own row shape, so the
+// query emulation below is the only thing that has to understand it. Loaded once,
+// lazily, and only when the live API has failed: a healthy day pays nothing for it.
+
+const FALLBACK_FILE = `${process.env.PUBLIC_URL || ""}/catalogue-fallback.json`;
+
+let fallbackRows = null;
+let fallbackPromise = null;
+
+const loadFallbackRows = async () => {
+  if (fallbackRows) return fallbackRows;
+  if (!fallbackPromise) {
+    fallbackPromise = fetch(FALLBACK_FILE, { cache: "force-cache" })
+      .then((r) => (r.ok ? r.json() : []))
+      .catch(() => []);
+  }
+  const rows = await fallbackPromise;
+  fallbackRows = Array.isArray(rows) ? rows : [];
+  return fallbackRows;
+};
+
+const byClicks = (a, b) => (b.clickcount || 0) - (a.clickcount || 0);
+
+// Emulates the handful of endpoints the app actually calls. Returns null for a
+// path it does not know, which makes rbGet rethrow the original network error.
+const localQuery = async (path, params) => {
+  const rows = await loadFallbackRows();
+  if (!rows.length) return null;
+  const p = params || {};
+
+  if (path === "/json/countries") {
+    const byCountry = new Map();
+    for (const s of rows) {
+      const name = (s.country || "").trim();
+      if (!name) continue;
+      const cur = byCountry.get(name) || {
+        name,
+        stationcount: 0,
+        iso_3166_1: s.countrycode || "",
+      };
+      cur.stationcount += 1;
+      if (!cur.iso_3166_1 && s.countrycode) cur.iso_3166_1 = s.countrycode;
+      byCountry.set(name, cur);
+    }
+    return [...byCountry.values()].sort((a, b) => b.stationcount - a.stationcount);
+  }
+
+  if (path === "/json/stations/search") {
+    const limit = Number(p.limit || 60);
+    const offset = Number(p.offset || 0);
+    const wantName = (p.name || "").toLowerCase();
+    const wantCountry = (p.country || "").toLowerCase();
+    const wantCode = (p.countrycode || "").toUpperCase();
+    const wantTag = (p.tag || "").toLowerCase();
+    const geoOnly = p.has_geo_info === "true";
+    return rows
+      .filter((s) => {
+        if (geoOnly && (s.geo_lat == null || s.geo_long == null || s.geo_lat === "")) return false;
+        if (wantCode && String(s.countrycode || "").toUpperCase() !== wantCode) return false;
+        if (wantCountry && String(s.country || "").toLowerCase() !== wantCountry) return false;
+        if (wantTag && !String(s.tags || "").toLowerCase().includes(wantTag)) return false;
+        if (wantName && !String(s.name || "").toLowerCase().includes(wantName)) return false;
+        return true;
+      })
+      .sort(byClicks)
+      .slice(offset, offset + limit);
+  }
+
+  if (path.startsWith("/json/stations/byuuid/")) {
+    const id = decodeURIComponent(path.slice("/json/stations/byuuid/".length));
+    const hit = rows.find((s) => s.stationuuid === id);
+    return hit ? [hit] : [];
+  }
+
+  if (path.startsWith("/json/stations/topclick/")) {
+    const n = Number(path.split("/").pop()) || 50;
+    // "Clicked in the last 24h" is not in the snapshot; the all-time ordering is.
+    return [...rows].sort(byClicks).slice(0, n);
+  }
+
+  if (path.startsWith("/json/url/")) return [];
+
+  return null;
 };
 
 // Stations this app will not carry. Matched on the station name, ignoring case and

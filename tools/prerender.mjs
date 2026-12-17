@@ -512,6 +512,36 @@ const main = async () => {
     .map((s) => ({ ...s, slug: slugById.get(s.stationuuid) || slugify(s.name) }));
   stations.sort(byImportance);
 
+  // Offline catalogue: the same rows the live API would have returned, in its own
+  // shape, so lib/radioApi.js can answer queries from it when Radio-Browser is down
+  // (it has been: every mirror 503 "no available server"). Top of the catalogue by
+  // clicks — not every station, but the ones people actually play — and the app only
+  // fetches it after the live API has failed, so a normal visit pays nothing.
+  const FALLBACK_LIMIT = Number(process.env.FALLBACK_STATIONS || 6000);
+  write(
+    "catalogue-fallback.json",
+    JSON.stringify(
+      stations.slice(0, FALLBACK_LIMIT).map((s) => ({
+        stationuuid: s.stationuuid,
+        name: s.name,
+        url: s.url,
+        url_resolved: s.url_resolved,
+        favicon: s.favicon,
+        country: s.country,
+        countrycode: s.countrycode,
+        state: s.state,
+        tags: s.tags,
+        language: s.language,
+        codec: s.codec,
+        bitrate: s.bitrate,
+        votes: s.votes,
+        clickcount: s.clickcount,
+        geo_lat: s.geo_lat,
+        geo_long: s.geo_long,
+      }))
+    )
+  );
+
   // Radio-Browser labels each country with its formal name, which makes for
   // terrible URLs and headings — "the-united-kingdom-of-great-britain-and-
   // northern-ireland". Shorten the formal ones, then drop a leading "The" and

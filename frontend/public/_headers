@@ -7,6 +7,10 @@
 /og/*
   Cache-Control: public, max-age=604800
 
+# The offline catalogue the app falls back to when Radio-Browser is down.
+/catalogue-fallback.json
+  Cache-Control: public, max-age=600
+
 /station-index/*
   Cache-Control: public, max-age=3600
 
